@@ -59,7 +59,8 @@ Para o download liberar **sem você clicar em nada** quando o Pix cair:
      assinatura do webhook (passo 3).
 3. No painel do Mercado Pago, em **Webhooks**, cadastre a URL
    `https://www.eltchongas.com.br/api/webhook-mercadopago`
-   para eventos de **pagamentos** e copie o segredo de assinatura
+   para o evento **Order (Mercado Pago)** (tópico `orders`, da API de
+   Orders — não o evento antigo de pagamentos) e copie o segredo de assinatura
    para a env acima.
 4. Faça um novo deploy na Vercel (para as envs valerem).
 
@@ -67,7 +68,8 @@ Como funciona: o cliente informa o e-mail no checkout (o Mercado Pago
 exige), `api/criar-pagamento.js` cria a cobrança Pix dinâmica
 conferindo o valor direto no banco, e quando o pagamento é aprovado o
 Mercado Pago chama `api/webhook-mercadopago.js`, que valida a
-assinatura, consulta o pagamento na API e marca o pedido como pago.
+assinatura, consulta a order na API (`GET /v1/orders/{id}`) e, se ela
+estiver `processed`/`accredited`, marca o pedido como pago.
 O polling da página libera o download em até 15 segundos.
 
 Sem essas envs, as APIs retornam 501 e tudo continua funcionando no

@@ -23,12 +23,21 @@
 <p id="checkout-resumo" class="muted"></p>
 <form id="form-pedido">
 <label>Seu nome<input id="pedido-nome" required autocomplete="name"></label>
+<label>Seu e-mail <span class="muted">(para confirmação automática do Pix)</span><input id="pedido-email" type="email" autocomplete="email" placeholder="voce@exemplo.com"></label>
 <label>Forma de pagamento
 <select id="pedido-pagamento"><option value="pix">Pix</option><option value="cartao">Cartão</option><option value="boleto">Boleto</option></select></label>
 <p class="muted" id="pix-info"></p>
-<button class="btn-primary" type="submit">Registrar pedido</button>
+<button class="btn-primary" id="btn-pedido" type="submit">Registrar pedido</button>
 </form>
 <p class="msg" id="msg-pedido" role="status"></p>
+<div id="pix-panel" class="pix-panel" hidden>
+<h3>Pague com Pix</h3>
+<p class="muted">Escaneie o QR code no app do seu banco ou copie o código abaixo. O valor já vai preenchido.</p>
+<div id="pix-qr" class="pix-qr" aria-label="QR code Pix"></div>
+<label>Pix copia e cola<textarea id="pix-codigo" readonly rows="3"></textarea></label>
+<button class="btn-primary" id="pix-copiar" type="button">Copiar código Pix</button>
+<p class="msg" id="pix-status" role="status"></p>
+</div>
 <div id="downloads"></div>
 </div>
 </section>
@@ -61,7 +70,9 @@
 <h3>Configurações</h3>
 <form id="form-config" class="grid-form">
 <label>Nome do estúdio<input id="c-estudio" placeholder="Eltchongas"></label>
-<label>Chave Pix<input id="c-pix" placeholder="e-mail, telefone ou chave aleatória"></label>
+<label>Chave Pix<input id="c-pix" placeholder="e-mail, telefone, CPF ou chave aleatória"></label>
+<label>Nome do recebedor Pix <span class="muted">(como aparece no banco, p/ gerar o QR)</span><input id="c-pix-nome" placeholder="Ex.: Jose Gabriel de Souza Araujo"></label>
+<label>Cidade do recebedor Pix<input id="c-pix-cidade" placeholder="Ex.: Currais Novos"></label>
 <label>WhatsApp<input id="c-whats" placeholder="(84) 99999-9999"></label>
 <button class="btn-primary" type="submit">Salvar configurações</button>
 </form>
@@ -70,9 +81,12 @@
 </div>
 </section>
 </main>
+<div id="download-bar" class="download-bar" hidden></div>
 <footer class="site-footer"><a class="logo footer-logo" href="index.html">ELTCHONGAS</a><p>Fotografia • Direção autoral • Brasil</p><a href="mailto:gabrielsadev@gmail.com">gabrielsadev@gmail.com ↗</a><p class="copyright">© 2026 Gabriel • Eltchongas. Todos os direitos reservados.</p></footer>
 <dialog class="contact-dialog" aria-labelledby="contact-title"><button class="contact-close" aria-label="Fechar contatos">×</button><p class="kicker">Vamos conversar</p><h2 id="contact-title">Cada história começa<br>com um contato.</h2><div class="contact-options"><a class="contact-option instagram" href="https://www.instagram.com/eltchongas/" target="_blank" rel="noopener noreferrer"><span><strong>Instagram</strong><small>@eltchongas</small></span></a><a class="contact-option whatsapp" href="https://wa.me/5584998229413" target="_blank" rel="noopener noreferrer"><span><strong>WhatsApp</strong><small>(84) 99822-9413</small></span></a><a class="contact-option email" href="mailto:gabrielsadev@gmail.com"><span><strong>Email</strong><small>gabrielsadev@gmail.com</small></span></a></div></dialog>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="assets/js/supabase-config.js"></script>
+<script src="assets/js/pix.js"></script>
 <script src="assets/js/clientes.js"></script>
 <script src="assets/js/main.js"></script>
 </body></html>

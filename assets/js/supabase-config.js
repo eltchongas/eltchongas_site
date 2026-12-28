@@ -12,6 +12,6 @@
 // clientes roda em MODO DEMONSTRAÇÃO local (só neste navegador).
 // ============================================================
 window.ELTCHONGAS_SUPABASE = {
-  SUPABASE_URL: "COLE_AQUI_A_URL_DO_PROJETO",
-  SUPABASE_ANON_KEY: "COLE_AQUI_A_CHAVE_ANON_PUBLIC"
+  SUPABASE_URL: "https://jwcvhslhpeeuafmewtup.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_c2Kix6N9WFP9YNGPBESjEg_rFEQFEGT"
 };

@@ -1,4 +1,7 @@
-// Vercel Serverless Function — cria cobrança Pix dinâmica no Mercado Pago.
+// Vercel Serverless Function — cria cobrança Pix dinâmica no Mercado Pago
+// usando a API de Orders (POST /v1/orders, Checkout Transparente).
+// A API de Payments (/v1/payments) está descontinuada; a aplicação do
+// Gabriel foi criada com "API de Orders".
 //
 // Variáveis de ambiente necessárias (Vercel > Settings > Environment Variables):
 //   MERCADOPAGO_ACCESS_TOKEN  — access token de PRODUÇÃO da conta Mercado Pago
@@ -7,11 +10,19 @@
 // Nenhum segredo fica no código nem no navegador. Sem as envs, retorna
 // 501 e o front cai para o Pix estático (QR/copia-e-cola gerado no cliente)
 // com confirmação manual pelo fotógrafo.
+//
+// Formato (doc oficial checkout-api-orders):
+//   POST https://api.mercadopago.com/v1/orders
+//   { type:"online", external_reference, total_amount:"50.00",
+//     description, payer:{email, first_name},
+//     transactions:{ payments:[{ amount:"50.00",
+//       payment_method:{ id:"pix", type:"bank_transfer" } }] } }
+//   Resposta 201: status "action_required", status_detail
+//   "waiting_transfer"; QR em
+//   transactions.payments[0].payment_method.{qr_code,qr_code_base64,ticket_url}
 
 function supabaseHeaders(key) {
   const headers = { apikey: key, "Content-Type": "application/json" };
-  // Chaves legadas (JWT) também vão como Bearer; chaves novas sb_secret_
-  // são enviadas só no header apikey.
   if (!key.startsWith("sb_")) headers.Authorization = "Bearer " + key;
   return headers;
 }
@@ -31,13 +42,10 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: "pedido_ou_valor_invalido" });
   }
   if (!payer_email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(payer_email)) {
-    // O Mercado Pago exige e-mail do pagador para Pix.
     return res.status(400).json({ error: "email_obrigatorio" });
   }
 
   try {
-    // Confere o pedido no banco: o valor cobrado é o do pedido, não o
-    // que o navegador mandou (evita adulteração do total).
     const orderRes = await fetch(
       supabaseUrl + "/rest/v1/orders?id=eq." + encodeURIComponent(order_id) + "&select=id,total,status",
       { headers: supabaseHeaders(serviceKey) }
@@ -50,8 +58,8 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: "valor_divergente" });
     }
 
-    const host = req.headers["x-forwarded-host"] || req.headers.host;
-    const mpRes = await fetch("https://api.mercadopago.com/v1/payments", {
+    const valor = Number(order.total).toFixed(2); // Orders API: string decimal
+    const mpRes = await fetch("https://api.mercadopago.com/v1/orders", {
       method: "POST",
       headers: {
         Authorization: "Bearer " + mpToken,
@@ -59,38 +67,46 @@ export default async function handler(req, res) {
         "X-Idempotency-Key": String(order_id)
       },
       body: JSON.stringify({
-        transaction_amount: Number(Number(order.total).toFixed(2)),
-        description: description || "Fotos extras — Eltchongas",
-        payment_method_id: "pix",
+        type: "online",
         external_reference: String(order_id),
-        notification_url: "https://" + host + "/api/webhook-mercadopago",
+        total_amount: valor,
+        description: description || "Fotos extras — Eltchongas",
         payer: {
           email: payer_email,
           first_name: String(payer_name || "Cliente").split(" ")[0]
+        },
+        transactions: {
+          payments: [
+            {
+              amount: valor,
+              payment_method: { id: "pix", type: "bank_transfer" }
+            }
+          ]
         }
       })
     });
-    const payment = await mpRes.json().catch(() => ({}));
+    const mpOrder = await mpRes.json().catch(() => ({}));
     if (!mpRes.ok) {
-      return res.status(502).json({ error: "mercadopago_recusou", detail: payment.message || mpRes.status });
+      return res.status(502).json({ error: "mercadopago_recusou", detail: mpOrder.message || mpRes.status });
     }
 
-    const tx = payment.point_of_interaction?.transaction_data || {};
+    const payment = mpOrder.transactions?.payments?.[0] || {};
+    const pm = payment.payment_method || {};
 
-    // Guarda o id do pagamento no pedido (best-effort; coluna criada
-    // pelo schema.sql atualizado).
     await fetch(supabaseUrl + "/rest/v1/orders?id=eq." + encodeURIComponent(order_id), {
       method: "PATCH",
       headers: { ...supabaseHeaders(serviceKey), Prefer: "return=minimal" },
-      body: JSON.stringify({ mp_payment_id: String(payment.id) })
+      body: JSON.stringify({ mp_payment_id: String(mpOrder.id) })
     }).catch(() => {});
 
     return res.status(200).json({
-      payment_id: payment.id,
-      status: payment.status,
-      qr_code: tx.qr_code || null,               // Pix copia e cola dinâmico
-      qr_code_base64: tx.qr_code_base64 || null, // imagem do QR (PNG base64)
-      ticket_url: tx.ticket_url || null
+      payment_id: mpOrder.id,
+      mp_payment_id: payment.id || null,
+      status: mpOrder.status,
+      status_detail: mpOrder.status_detail,
+      qr_code: pm.qr_code || null,
+      qr_code_base64: pm.qr_code_base64 || null,
+      ticket_url: pm.ticket_url || null
     });
   } catch (err) {
     return res.status(500).json({ error: "erro_interno", detail: String(err && err.message || err) });

@@ -4,6 +4,16 @@
 //    usa REST (PostgREST) + Storage direto do navegador com a anon key.
 //  - Demonstração: sem config, tudo fica no localStorage deste navegador
 //    (fotos em base64 reduzido). Nada é salvo no servidor nesse modo.
+//
+// Proteção das imagens (máxima viável num site):
+//  - previews em canvas, resolução reduzida (máx. ~900px), com marca
+//    d'água ELTCHONGAS repetida em grade diagonal EMBUTIDA nos pixels
+//    (não é overlay removível) e sem <img> com URL direta no DOM;
+//  - menu de contexto, arrastar, seleção e atalhos de salvar bloqueados
+//    na galeria. Download em alta só depois do pagamento confirmado.
+//  - HONESTO: screenshot/foto da tela é IMPOSSÍVEL de impedir em
+//    qualquer site ou app. A proteção real é marca d'água embutida +
+//    baixa resolução: quem printar leva uma cópia pequena e marcada.
 (() => {
   const cfg = window.ELTCHONGAS_SUPABASE || {};
   const SUPABASE_ON = /^https:\/\/.+\.supabase\.co$/.test(cfg.SUPABASE_URL || "") &&
@@ -12,6 +22,7 @@
   const BRL = (v) => Number(v || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Date.now() + "-" + Math.random().toString(36).slice(2));
   const genCode = () => Array.from({ length: 6 }, () => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 31)]).join("");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   if (!SUPABASE_ON) $("#demo-aviso").hidden = false;
 
@@ -30,6 +41,8 @@
     return t ? JSON.parse(t) : null;
   }
   const publicUrl = (path) => cfg.SUPABASE_URL + "/storage/v1/object/public/galerias/" + path;
+  // Coluna nova ainda não criada (schema.sql antigo): tenta sem os campos novos.
+  const isMissingColumn = (err) => /column|schema cache|PGRST204/i.test(err.message || "");
 
   const db = {
     async getSettings() {
@@ -38,8 +51,16 @@
       return rows[0] || {};
     },
     async saveSettings(s) {
-      if (!SUPABASE_ON) { const d = demoLoad(); d.settings = s; demoSave(d); return; }
-      await sb("/rest/v1/studio_settings", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify({ id: 1, ...s }) });
+      if (!SUPABASE_ON) { const d = demoLoad(); d.settings = s; demoSave(d); return { ok: true }; }
+      try {
+        await sb("/rest/v1/studio_settings", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify({ id: 1, ...s }) });
+        return { ok: true };
+      } catch (err) {
+        if (!isMissingColumn(err)) throw err;
+        const { pix_receiver_name, pix_city, ...legacy } = s;
+        await sb("/rest/v1/studio_settings", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=representation" }, body: JSON.stringify({ id: 1, ...legacy }) });
+        return { ok: true, schemaAntigo: true };
+      }
     },
     async galleryByCode(code) {
       if (!SUPABASE_ON) return demoLoad().galleries.find(g => g.code === code) || null;
@@ -87,8 +108,15 @@
         const o = { id: uid(), status: "aguardando_pagamento", created_at: new Date().toISOString(), ...order };
         g.orders.unshift(o); demoSave(d); return o;
       }
-      const [o] = await sb("/rest/v1/orders", { method: "POST", body: JSON.stringify({ gallery_id: galleryId, ...order }) });
-      return o;
+      try {
+        const [o] = await sb("/rest/v1/orders", { method: "POST", body: JSON.stringify({ gallery_id: galleryId, ...order }) });
+        return o;
+      } catch (err) {
+        if (!isMissingColumn(err)) throw err;
+        const { pix_txid, ...legacy } = order;
+        const [o] = await sb("/rest/v1/orders", { method: "POST", body: JSON.stringify({ gallery_id: galleryId, ...legacy }) });
+        return { ...o, pix_txid };
+      }
     },
     async markPaid(galleryId, orderId) {
       if (!SUPABASE_ON) {
@@ -117,8 +145,59 @@
     });
   }
 
+  // ---------- Preview protegido em canvas ----------
+  // Desenha a foto reduzida (recorte 4:5, máx. 720×900) com a marca
+  // d'água repetida em grade diagonal sobre TODA a imagem, embutida
+  // nos pixels. Nenhum <img> com a URL original entra no DOM do cliente.
+  async function drawProtectedPreview(canvas, url) {
+    const W = 720, H = 900;
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#222"; ctx.fillRect(0, 0, W, H);
+    try {
+      const blob = await (await fetch(url)).blob();
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.max(W / bmp.width, H / bmp.height);
+      const dw = bmp.width * scale, dh = bmp.height * scale;
+      ctx.drawImage(bmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      if (bmp.close) bmp.close();
+    } catch (_) {
+      ctx.fillStyle = "#444"; ctx.fillRect(0, 0, W, H);
+    }
+    // Grade diagonal de marcas d'água sobre a imagem inteira.
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(-24 * Math.PI / 180);
+    ctx.font = "700 44px 'Space Grotesk', sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const stepX = 340, stepY = 170;
+    for (let y = -H; y <= H; y += stepY) {
+      for (let x = -W; x <= W; x += stepX) {
+        const ox = x + ((Math.round(y / stepY) % 2) ? stepX / 2 : 0);
+        ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.28)";
+        ctx.strokeText("ELTCHONGAS", ox, y);
+        ctx.fillStyle = "rgba(255,255,255,.42)";
+        ctx.fillText("ELTCHONGAS", ox, y);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Bloqueios na galeria do cliente (dissuasão; screenshot é impossível
+  // de impedir — ver comentário no topo e no README).
+  const galeriaEl = $("#galeria");
+  ["contextmenu", "dragstart", "selectstart"].forEach(ev =>
+    galeriaEl.addEventListener(ev, (e) => { if (e.target.closest(".photo-grid")) e.preventDefault(); }));
+  document.addEventListener("keydown", (e) => {
+    if (galeriaEl.hidden) return;
+    const k = (e.key || "").toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && ["s", "p", "u"].includes(k)) e.preventDefault();
+  });
+
   // ---------- Cliente ----------
   let current = null;
+  let settings = {};
+  let pollTimer = null;
   const selected = new Set();
 
   function totals() {
@@ -135,33 +214,217 @@
     $("#checkout-resumo").textContent = selected.size
       ? "Você selecionou " + selected.size + " foto(s). " + (t.extras ? "Extras: " + BRL(t.total) + "." : "Tudo dentro do pacote, sem custo extra.")
       : "Selecione ao menos uma foto acima para finalizar.";
+    syncPagamentoUI();
   }
-  function renderDownloads() {
+
+  function paidOrder() {
+    return (current?.orders || []).find(o => o.status === "pago") || null;
+  }
+  function pendingOrder() {
+    return (current?.orders || []).find(o => o.status !== "pago") || null;
+  }
+
+  async function downloadPhoto(photo) {
+    try {
+      const blob = await (await fetch(photo.url)).blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = photo.name || "foto.jpg";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (_) {
+      window.open(photo.url, "_blank", "noopener");
+    }
+  }
+
+  function renderDownloads(avisar) {
     const box = $("#downloads");
-    const paid = (current.orders || []).find(o => o.status === "pago");
-    if (!paid) { box.innerHTML = ""; return; }
+    const bar = $("#download-bar");
+    const paid = paidOrder();
+    if (!paid) { box.innerHTML = ""; bar.hidden = true; bar.innerHTML = ""; return; }
     const ids = paid.photo_ids || paid.photoIds || [];
     const fotos = current.photos.filter(p => ids.includes(p.id));
-    box.innerHTML = "<h3>Download em alta resolução liberado 🎉</h3><div class='download-list'>" +
-      fotos.map(p => "<a href='" + p.url + "' download='" + (p.name || "foto.jpg") + "' target='_blank' rel='noopener'>⬇ " + (p.name || "foto") + "</a>").join("") + "</div>" +
+    box.innerHTML = "<h3>Pagamento confirmado — download em alta liberado 🎉</h3>" +
+      "<button class='btn-primary btn-download-all' type='button'>⬇ Baixar todas (" + fotos.length + ")</button>" +
+      "<div class='download-list'>" +
+      fotos.map(p => "<button class='download-item' type='button' data-download='" + esc(p.id) + "'>⬇ " + esc(p.name || "foto") + "</button>").join("") + "</div>" +
       (SUPABASE_ON ? "" : "<p class='muted'>No modo demonstração o download é da prévia reduzida guardada neste navegador.</p>");
+    bar.hidden = false;
+    bar.innerHTML = "<span>✅ Pagamento confirmado</span>" +
+      "<button class='btn-primary' type='button' id='download-bar-btn'>⬇ Baixar fotos em alta (" + fotos.length + ")</button>";
+    const baixarTodas = async (btn) => {
+      btn.disabled = true;
+      for (const p of fotos) { await downloadPhoto(p); await new Promise(r => setTimeout(r, 450)); }
+      btn.disabled = false;
+    };
+    box.querySelector(".btn-download-all").addEventListener("click", (e) => baixarTodas(e.currentTarget));
+    $("#download-bar-btn").addEventListener("click", (e) => baixarTodas(e.currentTarget));
+    box.querySelectorAll("[data-download]").forEach(btn => btn.addEventListener("click", () => {
+      const p = fotos.find(f => f.id === btn.dataset.download);
+      if (p) downloadPhoto(p);
+    }));
+    if (avisar) {
+      $("#msg-pedido").textContent = "✅ Pagamento confirmado! Seu download em alta resolução já está liberado aqui embaixo.";
+      box.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   }
+
+  // Polling: enquanto houver pedido aguardando, confere a cada 15s se
+  // virou "pago" (webhook do Mercado Pago ou "Marcar pago" do admin)
+  // e libera o download sem recarregar a página.
+  function startPolling() {
+    stopPolling();
+    if (!current || paidOrder() || !pendingOrder()) return;
+    pollTimer = setInterval(async () => {
+      try {
+        const g = await db.galleryByCode(current.code);
+        if (!g) return;
+        const wasPaid = !!paidOrder();
+        current.orders = g.orders;
+        if (!wasPaid && paidOrder()) {
+          stopPolling();
+          hidePixPanel();
+          renderDownloads(true);
+        } else if (!pendingOrder()) {
+          stopPolling();
+        }
+      } catch (_) { /* tenta de novo no próximo ciclo */ }
+    }, 15000);
+  }
+  function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+  // ---------- Pagamento (Pix maquineta) ----------
+  function syncPagamentoUI() {
+    if (!current) return;
+    const method = $("#pedido-pagamento").value;
+    const t = totals();
+    const btn = $("#btn-pedido");
+    if (method === "pix" && t.total > 0) {
+      btn.textContent = "Gerar Pix de " + BRL(t.total) + " e registrar pedido";
+      $("#pix-info").textContent = "Ao finalizar, geramos o QR code e o Pix copia e cola com o valor exato. " +
+        "Informe seu e-mail para a confirmação ser automática; sem e-mail, o fotógrafo confirma manualmente.";
+    } else if (method === "pix") {
+      btn.textContent = "Registrar pedido";
+      $("#pix-info").textContent = "Sem custo extra: é só registrar e aguardar a liberação do download.";
+    } else {
+      btn.textContent = "Registrar pedido";
+      $("#pix-info").textContent = "Cartão/boleto: o pedido fica registrado e o fotógrafo combina o pagamento com você. " +
+        "Confirmação automática só existe no Pix via Mercado Pago, quando configurado.";
+    }
+  }
+  $("#pedido-pagamento").addEventListener("change", syncPagamentoUI);
+
+  function hidePixPanel() { $("#pix-panel").hidden = true; }
+
+  function showPixPanel({ copiaCola, qrBase64, automatico, aviso }) {
+    const panel = $("#pix-panel");
+    panel.hidden = false;
+    $("#pix-qr").innerHTML = "";
+    if (qrBase64) {
+      const img = document.createElement("img");
+      img.alt = "QR code Pix";
+      img.src = "data:image/png;base64," + qrBase64;
+      $("#pix-qr").appendChild(img);
+    } else if (copiaCola && window.QRCode) {
+      // QR gerado no navegador (biblioteca qrcodejs via CDN); o código
+      // em si não sai do aparelho — nada é enviado a terceiros.
+      new window.QRCode($("#pix-qr"), { text: copiaCola, width: 220, height: 220, correctLevel: window.QRCode.CorrectLevel.M });
+    }
+    $("#pix-codigo").value = copiaCola || "";
+    $("#pix-status").textContent = aviso ||
+      (automatico
+        ? "⏳ Aguardando pagamento… assim que o Pix cair, o botão de download aparece aqui automaticamente, sem recarregar."
+        : "⏳ Pague pelo QR ou copia e cola e avise o fotógrafo. Assim que ele confirmar, o botão de download aparece aqui automaticamente, sem recarregar.");
+    panel.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  $("#pix-copiar").addEventListener("click", async () => {
+    const code = $("#pix-codigo").value;
+    if (!code) return;
+    try { await navigator.clipboard.writeText(code); }
+    catch (_) { $("#pix-codigo").select(); document.execCommand("copy"); }
+    $("#pix-copiar").textContent = "✅ Código copiado!";
+    setTimeout(() => { $("#pix-copiar").textContent = "Copiar código Pix"; }, 2500);
+  });
+
+  // Tenta Pix dinâmico do Mercado Pago (confirmação automática via
+  // webhook). Se a API não estiver configurada (501) ou faltar e-mail,
+  // cai para o Pix estático gerado no navegador com txid do pedido.
+  async function gerarPix(order, t) {
+    const email = $("#pedido-email").value.trim();
+    if (SUPABASE_ON && email) {
+      try {
+        const res = await fetch("/api/criar-pagamento", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            order_id: order.id,
+            amount: t.total,
+            description: "Fotos extras — " + (current.client_name || "Eltchongas"),
+            payer_email: email,
+            payer_name: $("#pedido-nome").value.trim()
+          })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.qr_code) {
+            showPixPanel({ copiaCola: data.qr_code, qrBase64: data.qr_code_base64, automatico: true });
+            return;
+          }
+        }
+      } catch (_) { /* sem API (ex.: preview local): usa Pix estático */ }
+    }
+    const copiaCola = window.EltchongasPix?.buildPixCode({
+      key: settings.pix_key || settings.pixKey,
+      receiverName: settings.pix_receiver_name || settings.pixReceiverName || settings.studio_name || settings.studioName,
+      city: settings.pix_city || settings.pixCity,
+      amount: t.total,
+      txid: order.pix_txid,
+      description: "Fotos extras Eltchongas"
+    });
+    if (copiaCola) {
+      showPixPanel({ copiaCola, automatico: false });
+    } else {
+      showPixPanel({
+        copiaCola: settings.pix_key || settings.pixKey || "",
+        aviso: "⚠️ O fotógrafo ainda não cadastrou nome do recebedor e cidade do Pix nas configurações, " +
+          "então não deu para gerar o QR com valor. Pague " + BRL(t.total) + " na chave acima e avise o fotógrafo."
+      });
+    }
+  }
+
   async function openGallery(code) {
     const g = await db.galleryByCode(code);
     if (!g) { $("#msg-acesso").textContent = "Código não encontrado. Confira e tente de novo."; return; }
+    stopPolling();
     current = g; selected.clear();
     $("#msg-acesso").textContent = "";
+    hidePixPanel();
     $("#galeria").hidden = false;
     $("#galeria-titulo").textContent = g.client_name || g.clientName;
     const t = totals();
-    $("#galeria-info").textContent = g.photos.length + " fotos • " + t.pacote + " incluídas no pacote • extra " + BRL(t.preco) + "/foto. Toque nas fotos para selecionar.";
+    $("#galeria-info").textContent = g.photos.length + " fotos • " + t.pacote + " incluídas no pacote • extra " + BRL(t.preco) + "/foto. Toque nas fotos para selecionar. As prévias têm marca d'água; o download em alta libera após o pagamento.";
     $("#photo-grid").innerHTML = g.photos.map(p =>
-      "<figure class='photo-card' data-id='" + p.id + "' role='button' tabindex='0' aria-pressed='false'>" +
-      "<img src='" + p.url + "' alt='" + (p.name || "Foto do ensaio") + "' loading='lazy'>" +
-      "<span class='wm'>ELTCHONGAS</span><span class='check'>✓</span>" +
-      "<figcaption>" + (p.name || "") + "</figcaption></figure>").join("") ||
+      "<figure class='photo-card' data-id='" + esc(p.id) + "' role='button' tabindex='0' aria-pressed='false' aria-label='Selecionar foto " + esc(p.name || "") + "'>" +
+      "<canvas class='photo-preview' width='720' height='900' aria-hidden='true'></canvas>" +
+      "<span class='check'>✓</span>" +
+      "<figcaption>" + esc(p.name || "") + "</figcaption></figure>").join("") ||
       "<p class='muted'>Esta galeria ainda não tem fotos.</p>";
-    document.querySelectorAll(".photo-card").forEach(card => {
+    // Renderiza as prévias protegidas sob demanda (perto da tela).
+    const cards = [...document.querySelectorAll(".photo-card")];
+    const renderCard = (card) => {
+      const p = g.photos.find(f => f.id === card.dataset.id);
+      if (p) drawProtectedPreview(card.querySelector("canvas"), p.url);
+    };
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach(en => { if (en.isIntersecting) { renderCard(en.target); io.unobserve(en.target); } });
+      }, { rootMargin: "400px" });
+      cards.forEach(c => io.observe(c));
+    } else {
+      cards.forEach(renderCard);
+    }
+    cards.forEach(card => {
       const toggle = () => {
         const id = card.dataset.id;
         selected.has(id) ? selected.delete(id) : selected.add(id);
@@ -172,9 +435,9 @@
       card.addEventListener("click", toggle);
       card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
     });
-    const s = await db.getSettings().catch(() => ({}));
-    $("#pix-info").textContent = s.pix_key || s.pixKey ? "Chave Pix: " + (s.pix_key || s.pixKey) : "";
+    settings = await db.getSettings().catch(() => ({}));
     renderResumo(); renderDownloads();
+    startPolling();
     $("#galeria").scrollIntoView({ behavior: "smooth" });
   }
   $("#form-codigo").addEventListener("submit", async (e) => {
@@ -187,18 +450,29 @@
     e.preventDefault();
     if (!current || !selected.size) { $("#msg-pedido").textContent = "Selecione ao menos uma foto."; return; }
     const t = totals();
+    const method = $("#pedido-pagamento").value;
     try {
       const order = await db.createOrder(current.id, {
         customer_name: $("#pedido-nome").value.trim(),
-        payment_method: $("#pedido-pagamento").value,
-        photo_ids: [...selected], extras_qty: t.extras, total: t.total
+        payment_method: method,
+        photo_ids: [...selected], extras_qty: t.extras, total: t.total,
+        pix_txid: window.EltchongasPix ? window.EltchongasPix.genTxid() : null
       });
       current.orders = [order, ...(current.orders || [])];
-      const s = await db.getSettings().catch(() => ({}));
-      $("#msg-pedido").textContent = "Pedido registrado! " + (t.total > 0
-        ? "Pague " + BRL(t.total) + " via " + order.payment_method + ((s.pix_key || s.pixKey) && order.payment_method === "pix" ? " na chave " + (s.pix_key || s.pixKey) : "") + " e avise o fotógrafo. O download em alta libera após a confirmação do pagamento."
-        : "Avise o fotógrafo para liberar seu download em alta resolução.");
+      settings = await db.getSettings().catch(() => settings);
+      if (method === "pix" && t.total > 0) {
+        $("#msg-pedido").textContent = "Pedido registrado! Pague " + BRL(t.total) + " pelo Pix abaixo.";
+        await gerarPix(order, t);
+      } else if (t.total > 0) {
+        hidePixPanel();
+        $("#msg-pedido").textContent = "Pedido registrado! Combine o pagamento de " + BRL(t.total) + " via " +
+          (method === "cartao" ? "cartão" : "boleto") + " com o fotógrafo. O download em alta libera após a confirmação.";
+      } else {
+        hidePixPanel();
+        $("#msg-pedido").textContent = "Pedido registrado, sem custo extra! Aguardando o fotógrafo liberar — o botão de download aparece aqui automaticamente.";
+      }
       renderDownloads();
+      startPolling();
     } catch (err) { $("#msg-pedido").textContent = "Erro ao registrar: " + err.message; }
   });
 
@@ -222,11 +496,11 @@
     const galleries = await db.listGalleries();
     $("#admin-lista").innerHTML = galleries.length ? galleries.map(g => {
       const orders = (g.orders || []).map(o =>
-        "<div class='order-row'><span><strong>" + (o.customer_name || "Cliente") + "</strong> • " +
-        (o.photo_ids || []).length + " foto(s) • " + BRL(o.total) + " via " + o.payment_method + "</span>" +
+        "<div class='order-row'><span><strong>" + esc(o.customer_name || "Cliente") + "</strong> • " +
+        (o.photo_ids || []).length + " foto(s) • " + BRL(o.total) + " via " + esc(o.payment_method) + "</span>" +
         "<span><span class='badge " + (o.status === "pago" ? "pago" : "") + "'>" + (o.status === "pago" ? "Pago" : "Aguardando pagamento") + "</span> " +
-        (o.status !== "pago" ? "<button class='btn-small' data-pagar='" + g.id + "|" + o.id + "'>Marcar pago</button>" : "") + "</span></div>").join("");
-      return "<div class='admin-gallery'><strong>" + (g.client_name || g.clientName) + "</strong> — código <code>" + g.code + "</code><br>" +
+        (o.status !== "pago" ? "<button class='btn-small' data-pagar='" + esc(g.id) + "|" + esc(o.id) + "'>Marcar pago</button>" : "") + "</span></div>").join("");
+      return "<div class='admin-gallery'><strong>" + esc(g.client_name || g.clientName) + "</strong> — código <code>" + esc(g.code) + "</code><br>" +
         "<span class='muted'>" + (g.photos || []).length + " foto(s) • pacote " + (g.package_qty ?? g.packageQty) + " • extra " + BRL(g.extra_price ?? g.extraPrice) + "</span>" +
         (orders || "<p class='muted'>Nenhum pedido ainda.</p>") + "</div>";
     }).join("") : "<p class='muted'>Nenhuma galeria criada ainda.</p>";
@@ -234,11 +508,17 @@
       const [gid, oid] = btn.dataset.pagar.split("|");
       await db.markPaid(gid, oid);
       await renderAdmin();
-      if (current && current.id === gid) { current = await db.galleryByCode(current.code); renderDownloads(); }
+      if (current && current.id === gid) {
+        const g = await db.galleryByCode(current.code);
+        if (g) { current.orders = g.orders; hidePixPanel(); renderDownloads(true); stopPolling(); }
+      }
     }));
     const s = await db.getSettings().catch(() => ({}));
+    settings = s;
     $("#c-estudio").value = s.studio_name || s.studioName || "";
     $("#c-pix").value = s.pix_key || s.pixKey || "";
+    $("#c-pix-nome").value = s.pix_receiver_name || s.pixReceiverName || "";
+    $("#c-pix-cidade").value = s.pix_city || s.pixCity || "";
     $("#c-whats").value = s.whatsapp || "";
   }
   $("#form-admin").addEventListener("submit", async (e) => {
@@ -272,9 +552,20 @@
   });
   $("#form-config").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const s = {
+      studio_name: $("#c-estudio").value.trim(),
+      pix_key: $("#c-pix").value.trim(),
+      pix_receiver_name: $("#c-pix-nome").value.trim(),
+      pix_city: $("#c-pix-cidade").value.trim(),
+      whatsapp: $("#c-whats").value.trim()
+    };
     try {
-      await db.saveSettings({ studio_name: $("#c-estudio").value.trim(), pix_key: $("#c-pix").value.trim(), whatsapp: $("#c-whats").value.trim() });
-      $("#msg-config").textContent = "Configurações salvas" + (SUPABASE_ON ? " no Supabase." : " neste navegador (modo demonstração).");
+      const r = await db.saveSettings(s);
+      settings = s;
+      $("#msg-config").textContent = r.schemaAntigo
+        ? "Configurações básicas salvas, mas nome/cidade do Pix NÃO: rode o supabase/schema.sql atualizado no SQL Editor do Supabase e salve de novo."
+        : "Configurações salvas" + (SUPABASE_ON ? " no Supabase." : " neste navegador (modo demonstração).") +
+          (s.pix_key && s.pix_receiver_name && s.pix_city ? " QR Pix com valor já funciona no checkout." : " Para o QR Pix com valor, preencha chave, nome do recebedor e cidade.");
     } catch (err) { $("#msg-config").textContent = "Erro: " + err.message; }
   });
 })();

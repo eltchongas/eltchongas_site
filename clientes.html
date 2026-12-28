@@ -1,0 +1,78 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f7f4"><title>Área de Clientes — Eltchongas</title><meta name="description" content="Acesse sua galeria, escolha suas fotos e baixe em alta resolução."><link rel="icon" href="assets/images/favicon.svg"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet"><script src="assets/js/theme.js"></script><link rel="stylesheet" href="assets/css/style.css"><link rel="stylesheet" href="assets/css/clientes.css"></head><body>
+<nav class="nav"><div class="nav-inner"><a class="logo" href="index.html">ELTCHONGAS</a><button class="menu-button" aria-expanded="false" aria-controls="nav-links"><span></span><span></span><b>Menu</b></button><div class="nav-links" id="nav-links"><a href="index.html">Trabalhos</a><a href="sobre.html">Sobre</a><a href="bloco-do-urubu.html">Bloco do Urubu Currais Novos</a><a href="banda-musical-maestro-santa-rosa.html">Banda Musical Maestro Santa Rosa</a><a class="active" aria-current="page" href="clientes.html">Clientes</a><button class="theme-toggle" type="button" aria-pressed="false">Modo escuro</button></div><button class="nav-cta" type="button" data-contact>Contato ↗</button></div></nav>
+<main class="clientes-page">
+<header class="clientes-hero reveal"><p class="kicker">Área de clientes</p><h1>Suas fotos,<br><span>do seu jeito.</span></h1><p class="intro-copy">Entre com o código de 6 caracteres que você recebeu, escolha as fotos do seu pacote e, se quiser, adicione extras.</p></header>
+<p id="demo-aviso" class="demo-aviso" hidden>Modo demonstração — backend não conectado. Nada aqui é salvo no servidor; os dados ficam só neste navegador.</p>
+
+<section class="clientes-card" id="acesso">
+<h2>Acessar minha galeria</h2>
+<form id="form-codigo" class="inline-form">
+<label>Código de acesso<input id="codigo" maxlength="6" minlength="6" required autocomplete="off" autocapitalize="characters" placeholder="ABC123" style="text-transform:uppercase"></label>
+<button class="btn-primary" type="submit">Entrar</button>
+</form>
+<p class="msg" id="msg-acesso" role="status"></p>
+</section>
+
+<section id="galeria" hidden>
+<div class="galeria-head"><div><p class="kicker">Galeria</p><h2 id="galeria-titulo"></h2><p id="galeria-info" class="muted"></p></div>
+<div class="resumo" id="resumo"></div></div>
+<div class="photo-grid" id="photo-grid"></div>
+
+<div class="clientes-card" id="checkout">
+<h2>Finalizar seleção</h2>
+<p id="checkout-resumo" class="muted"></p>
+<form id="form-pedido">
+<label>Seu nome<input id="pedido-nome" required autocomplete="name"></label>
+<label>Forma de pagamento
+<select id="pedido-pagamento"><option value="pix">Pix</option><option value="cartao">Cartão</option><option value="boleto">Boleto</option></select></label>
+<p class="muted" id="pix-info"></p>
+<button class="btn-primary" type="submit">Registrar pedido</button>
+</form>
+<p class="msg" id="msg-pedido" role="status"></p>
+<div id="downloads"></div>
+</div>
+</section>
+
+<section class="clientes-card" id="admin">
+<h2>Área do fotógrafo</h2>
+<div id="admin-login">
+<form id="form-admin" class="inline-form">
+<label id="admin-senha-label">Senha do admin<input id="admin-senha" type="password" required autocomplete="current-password"></label>
+<button class="btn-primary" type="submit">Entrar</button>
+</form>
+<p class="muted" id="admin-senha-ajuda"></p>
+<p class="msg" id="msg-admin" role="status"></p>
+</div>
+
+<div id="admin-panel" hidden>
+<h3>Nova galeria</h3>
+<form id="form-galeria" class="grid-form">
+<label>Nome do cliente / ensaio<input id="g-nome" required></label>
+<label>Fotos incluídas no pacote<input id="g-pacote" type="number" min="0" value="10" required></label>
+<label>Preço por foto extra (R$)<input id="g-extra" type="number" min="0" step="0.01" value="15" required></label>
+<label>Fotos do ensaio<input id="g-fotos" type="file" accept="image/*" multiple></label>
+<button class="btn-primary" type="submit">Criar galeria e gerar código</button>
+</form>
+<p class="msg" id="msg-galeria" role="status"></p>
+
+<h3>Galerias e pedidos</h3>
+<div id="admin-lista"></div>
+
+<h3>Configurações</h3>
+<form id="form-config" class="grid-form">
+<label>Nome do estúdio<input id="c-estudio" placeholder="Eltchongas"></label>
+<label>Chave Pix<input id="c-pix" placeholder="e-mail, telefone ou chave aleatória"></label>
+<label>WhatsApp<input id="c-whats" placeholder="(84) 99999-9999"></label>
+<button class="btn-primary" type="submit">Salvar configurações</button>
+</form>
+<p class="msg" id="msg-config" role="status"></p>
+<button class="btn-ghost" id="admin-sair" type="button">Sair do admin</button>
+</div>
+</section>
+</main>
+<footer class="site-footer"><a class="logo footer-logo" href="index.html">ELTCHONGAS</a><p>Fotografia • Direção autoral • Brasil</p><a href="mailto:gabrielsadev@gmail.com">gabrielsadev@gmail.com ↗</a><p class="copyright">© 2026 Gabriel • Eltchongas. Todos os direitos reservados.</p></footer>
+<dialog class="contact-dialog" aria-labelledby="contact-title"><button class="contact-close" aria-label="Fechar contatos">×</button><p class="kicker">Vamos conversar</p><h2 id="contact-title">Cada história começa<br>com um contato.</h2><div class="contact-options"><a class="contact-option instagram" href="https://www.instagram.com/eltchongas/" target="_blank" rel="noopener noreferrer"><span><strong>Instagram</strong><small>@eltchongas</small></span></a><a class="contact-option whatsapp" href="https://wa.me/5584998229413" target="_blank" rel="noopener noreferrer"><span><strong>WhatsApp</strong><small>(84) 99822-9413</small></span></a><a class="contact-option email" href="mailto:gabrielsadev@gmail.com"><span><strong>Email</strong><small>gabrielsadev@gmail.com</small></span></a></div></dialog>
+<script src="assets/js/supabase-config.js"></script>
+<script src="assets/js/clientes.js"></script>
+<script src="assets/js/main.js"></script>
+</body></html>

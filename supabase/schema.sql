@@ -42,9 +42,11 @@ create table if not exists public.photos (
   created_at timestamptz not null default now()
 );
 
--- Pedidos/seleções do cliente (checkout sem cobrança automática:
--- o cliente paga por fora — Pix/cartão/boleto — e o fotógrafo
--- marca como "pago" no painel, liberando o download em alta)
+-- Pedidos/seleções do cliente. Pix pode ser automático via Mercado
+-- Pago (api/criar-pagamento.js + api/webhook-mercadopago.js na Vercel,
+-- ver README-CLIENTES.md); sem isso, o cliente paga pelo QR/copia-e-cola
+-- gerado no navegador e o fotógrafo marca "pago" no painel. Nos dois
+-- casos, "pago" libera o botão de download em alta para o cliente.
 create table if not exists public.orders (
   id uuid primary key default gen_random_uuid(),
   gallery_id uuid not null references public.galleries(id) on delete cascade,
@@ -55,16 +57,29 @@ create table if not exists public.orders (
   total numeric(10,2) not null default 0,
   status text not null default 'aguardando_pagamento'
     check (status in ('aguardando_pagamento','pago')),
+  pix_txid text,                           -- txid único do Pix do pedido
+  mp_payment_id text,                      -- id do pagamento no Mercado Pago
   created_at timestamptz not null default now()
 );
+
+-- Colunas novas em instalações que já rodaram a versão anterior
+-- (idempotente: pode rodar este arquivo de novo sem apagar nada).
+alter table public.orders add column if not exists pix_txid text;
+alter table public.orders add column if not exists mp_payment_id text;
 
 -- Configurações do estúdio (linha única, id = 1)
 create table if not exists public.studio_settings (
   id int primary key check (id = 1),
   studio_name text,
   pix_key text,
+  pix_receiver_name text,                  -- nome do recebedor (QR Pix)
+  pix_city text,                           -- cidade do recebedor (QR Pix)
   whatsapp text
 );
+
+-- Idempotente para quem já tinha rodado a versão anterior.
+alter table public.studio_settings add column if not exists pix_receiver_name text;
+alter table public.studio_settings add column if not exists pix_city text;
 
 -- ---------- Row Level Security ----------
 alter table public.galleries enable row level security;
@@ -99,8 +114,11 @@ drop policy if exists "atualiza config" on public.studio_settings;
 create policy "atualiza config" on public.studio_settings for update using (true) with check (true);
 
 -- ---------- Storage: bucket "galerias" ----------
--- Cria o bucket já público (previews e download em alta são
--- servidos pela URL pública; a marca d'água é visual, na página).
+-- Cria o bucket já público (o download em alta usa a URL pública;
+-- as prévias do cliente são renderizadas em canvas reduzido com
+-- marca d'água embutida, sem <img> da URL original no DOM.
+-- HONESTO: screenshot de tela é impossível de impedir em qualquer
+-- site/app — a proteção é marca d'água embutida + baixa resolução.)
 insert into storage.buckets (id, name, public)
 values ('galerias', 'galerias', true)
 on conflict (id) do update set public = true;

@@ -224,41 +224,247 @@
     return (current?.orders || []).find(o => o.status !== "pago") || null;
   }
 
+  // ---------- Download em alta (pós-pagamento) ----------
+  // Celular (iOS/Android): Web Share API de arquivos — o cliente toca
+  // em "Salvar imagens" e as fotos vão direto pra galeria/Fotos.
+  // Como o share exige toque recente do usuário, primeiro preparamos
+  // (baixamos) os arquivos com progresso e o botão vira "Salvar na
+  // galeria"; em lotes de até 10, um toque por lote.
+  // Desktop/sem share: um ZIP com todas (JSZip no navegador, nada é
+  // enviado a terceiros); se o ZIP falhar, downloads individuais.
+  const SHARE_BATCH = 10;
+  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isMobile = isIOS || /Android/i.test(navigator.userAgent);
+  const canShareFiles = (() => {
+    try {
+      return !!(navigator.share && navigator.canShare &&
+        navigator.canShare({ files: [new File(["x"], "foto.jpg", { type: "image/jpeg" })] }));
+    } catch (_) { return false; }
+  })();
+  const useShare = isMobile && canShareFiles;
+
+  // Estado do download (sobrevive a re-renderizações da seção).
+  let dl = null; // { orderId, files: Map<photoId, File>, nextBatch, busy, done, failed: [] }
+
+  function photoFileName(photo, used) {
+    let name = (photo.name || "foto.jpg").replace(/[\\/:*?"<>|]+/g, "_");
+    if (!/\.[a-z0-9]{2,5}$/i.test(name)) name += ".jpg";
+    let candidate = name, i = 2;
+    while (used.has(candidate.toLowerCase())) {
+      candidate = name.replace(/(\.[^.]+)$/, "-" + i + "$1"); i++;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
+  }
+
+  async function fetchPhotoFile(photo, usedNames) {
+    const res = await fetch(photo.url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const blob = await res.blob();
+    const type = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
+    return new File([blob], photoFileName(photo, usedNames), { type });
+  }
+
+  function saveBlob(blob, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 6000);
+  }
+
   async function downloadPhoto(photo) {
     try {
-      const blob = await (await fetch(photo.url)).blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = photo.name || "foto.jpg";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      const file = await fetchPhotoFile(photo, new Set());
+      saveBlob(file, file.name);
     } catch (_) {
       window.open(photo.url, "_blank", "noopener");
     }
+  }
+
+  // Atualiza painel + barra fixa com o mesmo estado (rótulo, progresso).
+  function setDownloadUI({ label, status, pct, busy, error }) {
+    document.querySelectorAll(".btn-download-all, #download-bar-btn").forEach(btn => {
+      if (label) btn.textContent = label;
+      btn.disabled = !!busy;
+    });
+    const statusEl = $("#download-status");
+    if (statusEl && status != null) {
+      statusEl.textContent = status;
+      statusEl.classList.toggle("download-erro", !!error);
+    }
+    const barStatus = $("#download-bar-status");
+    if (barStatus && status != null) barStatus.textContent = status;
+    const fill = $("#download-progress-fill");
+    const track = $("#download-progress");
+    if (fill && track) {
+      track.hidden = pct == null;
+      fill.style.width = Math.max(0, Math.min(100, pct || 0)) + "%";
+    }
+  }
+
+  function downloadHint(total) {
+    if (useShare) {
+      return isIOS
+        ? "No iPhone: toque no botão, aguarde preparar e depois toque em “Salvar imagens” para as fotos irem direto pra sua galeria (app Fotos)."
+        : "Toque no botão, aguarde preparar e escolha salvar na galeria do seu celular.";
+    }
+    return "Baixa um arquivo ZIP com as " + total + " foto(s) em alta resolução.";
+  }
+
+  async function prepareFiles(fotos) {
+    const usedNames = new Set([...dl.files.values()].map(f => f.name.toLowerCase()));
+    dl.failed = [];
+    let done = dl.files.size;
+    for (const p of fotos) {
+      if (dl.files.has(p.id)) continue;
+      setDownloadUI({
+        busy: true, pct: (done / fotos.length) * 100,
+        label: "Preparando suas fotos…",
+        status: "Preparando foto " + (done + 1) + " de " + fotos.length + "…"
+      });
+      try {
+        dl.files.set(p.id, await fetchPhotoFile(p, usedNames));
+        done++;
+      } catch (_) {
+        dl.failed.push(p);
+      }
+    }
+    return dl.failed.length === 0;
+  }
+
+  async function baixarTodas(fotos) {
+    if (!dl || dl.busy) return;
+    const total = fotos.length;
+    const batches = Math.ceil(total / SHARE_BATCH);
+
+    // --- Celular: salvar na galeria via folha de compartilhamento ---
+    if (useShare) {
+      // Já preparado e ainda há lote pendente: este toque abre o share.
+      if (dl.files.size === total && dl.nextBatch < batches) {
+        const files = fotos.map(p => dl.files.get(p.id))
+          .slice(dl.nextBatch * SHARE_BATCH, (dl.nextBatch + 1) * SHARE_BATCH);
+        try {
+          await navigator.share({ files, title: "Minhas fotos — Eltchongas" });
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            setDownloadUI({ busy: false, pct: (dl.nextBatch / batches) * 100,
+              label: "Salvar na galeria" + (batches > 1 ? " — lote " + (dl.nextBatch + 1) + " de " + batches : ""),
+              status: "Você fechou a folha de compartilhamento. Toque no botão para tentar de novo." });
+            return;
+          }
+          setDownloadUI({ busy: false, pct: null, error: true,
+            label: "Tentar de novo",
+            status: "Não foi possível abrir o salvamento. Toque em “Tentar de novo” ou baixe foto por foto abaixo." });
+          dl.files.clear(); dl.nextBatch = 0;
+          return;
+        }
+        dl.nextBatch++;
+        if (dl.nextBatch >= batches) {
+          dl.done = true;
+          setDownloadUI({ busy: false, pct: 100, label: "✅ Fotos salvas — baixar de novo",
+            status: "Pronto! Suas " + total + " foto(s) foram enviadas para a galeria. 🎉" });
+          dl.nextBatch = 0; // permite repetir o processo
+        } else {
+          setDownloadUI({ busy: false, pct: (dl.nextBatch / batches) * 100,
+            label: "Salvar na galeria — lote " + (dl.nextBatch + 1) + " de " + batches,
+            status: "Lote " + dl.nextBatch + " de " + batches + " salvo. Toque no botão para salvar o próximo lote." });
+        }
+        return;
+      }
+      // Primeira etapa: preparar os arquivos.
+      dl.busy = true;
+      const ok = await prepareFiles(fotos);
+      dl.busy = false;
+      if (!ok) {
+        setDownloadUI({ busy: false, pct: null, error: true, label: "Tentar de novo",
+          status: "Não consegui preparar " + dl.failed.length + " foto(s) (conexão?). Toque em “Tentar de novo”." });
+        return;
+      }
+      setDownloadUI({ busy: false, pct: 100,
+        label: "Salvar " + total + " foto(s) na galeria" + (batches > 1 ? " — lote 1 de " + batches : ""),
+        status: isIOS
+          ? "Tudo pronto! Toque no botão e depois em “Salvar imagens” para ir pra sua galeria."
+          : "Tudo pronto! Toque no botão e escolha salvar na galeria." });
+      return;
+    }
+
+    // --- Desktop/sem share: ZIP com todas ---
+    dl.busy = true;
+    const ok = await prepareFiles(fotos);
+    if (!ok) {
+      dl.busy = false;
+      setDownloadUI({ busy: false, pct: null, error: true, label: "Tentar de novo",
+        status: "Não consegui baixar " + dl.failed.length + " foto(s) (conexão?). Toque em “Tentar de novo”." });
+      return;
+    }
+    try {
+      if (!window.JSZip) throw new Error("JSZip indisponível");
+      setDownloadUI({ busy: true, pct: 100, label: "Gerando o ZIP…",
+        status: "Gerando o arquivo ZIP com suas " + total + " foto(s)…" });
+      const zip = new JSZip();
+      fotos.forEach(p => { const f = dl.files.get(p.id); zip.file(f.name, f); });
+      const blob = await zip.generateAsync(
+        { type: "blob", compression: "STORE" },
+        (meta) => setDownloadUI({ busy: true, pct: meta.percent, label: "Gerando o ZIP…",
+          status: "Gerando o ZIP… " + Math.round(meta.percent) + "%" }));
+      const titulo = (current.client_name || current.clientName || "fotos")
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase();
+      saveBlob(blob, "eltchongas-" + (titulo || "fotos") + ".zip");
+      dl.done = true;
+      setDownloadUI({ busy: false, pct: 100, label: "✅ ZIP baixado — baixar de novo",
+        status: "Pronto! O ZIP com suas " + total + " foto(s) em alta foi baixado. 🎉" });
+    } catch (_) {
+      // ZIP falhou: downloads individuais sequenciais.
+      setDownloadUI({ busy: true, pct: null, label: "Baixando foto por foto…",
+        status: "O ZIP não funcionou aqui; baixando as fotos uma por uma…" });
+      for (const p of fotos) {
+        const f = dl.files.get(p.id);
+        if (f) saveBlob(f, f.name);
+        await new Promise(r => setTimeout(r, 450));
+      }
+      dl.done = true;
+      setDownloadUI({ busy: false, pct: 100, label: "✅ Fotos baixadas — baixar de novo",
+        status: "Pronto! Suas " + total + " foto(s) em alta foram baixadas. 🎉" });
+    }
+    dl.busy = false;
   }
 
   function renderDownloads(avisar) {
     const box = $("#downloads");
     const bar = $("#download-bar");
     const paid = paidOrder();
-    if (!paid) { box.innerHTML = ""; bar.hidden = true; bar.innerHTML = ""; return; }
+    if (!paid) { box.innerHTML = ""; bar.hidden = true; bar.innerHTML = ""; dl = null; return; }
     const ids = paid.photo_ids || paid.photoIds || [];
     const fotos = current.photos.filter(p => ids.includes(p.id));
-    box.innerHTML = "<h3>Pagamento confirmado — download em alta liberado 🎉</h3>" +
-      "<button class='btn-primary btn-download-all' type='button'>⬇ Baixar todas (" + fotos.length + ")</button>" +
+    if (!dl || dl.orderId !== paid.id) {
+      dl = { orderId: paid.id, files: new Map(), nextBatch: 0, busy: false, done: false, failed: [] };
+    }
+    const labelInicial = useShare
+      ? "📲 Baixar todas as fotos (" + fotos.length + ")"
+      : "⬇ Baixar todas as fotos (" + fotos.length + ")";
+    box.innerHTML =
+      "<div class='download-panel'>" +
+      "<p class='download-badge'>✅ Pagamento confirmado</p>" +
+      "<h3>Suas fotos em alta estão liberadas 🎉</h3>" +
+      "<p class='download-count'><strong>" + fotos.length + "</strong> foto(s) em alta resolução, sem marca d'água.</p>" +
+      "<button class='btn-primary btn-download-all' type='button'>" + labelInicial + "</button>" +
+      "<p class='download-hint'>" + downloadHint(fotos.length) + "</p>" +
+      "<div class='download-progress' id='download-progress' hidden><div class='download-progress-fill' id='download-progress-fill'></div></div>" +
+      "<p class='msg download-status' id='download-status' role='status' aria-live='polite'></p>" +
+      "<details class='download-individual'><summary>Baixar foto por foto</summary>" +
       "<div class='download-list'>" +
-      fotos.map(p => "<button class='download-item' type='button' data-download='" + esc(p.id) + "'>⬇ " + esc(p.name || "foto") + "</button>").join("") + "</div>" +
-      (SUPABASE_ON ? "" : "<p class='muted'>No modo demonstração o download é da prévia reduzida guardada neste navegador.</p>");
+      fotos.map(p => "<button class='download-item' type='button' data-download='" + esc(p.id) + "'>⬇ " + esc(p.name || "foto") + "</button>").join("") +
+      "</div></details>" +
+      (SUPABASE_ON ? "" : "<p class='muted'>No modo demonstração o download é da prévia reduzida guardada neste navegador.</p>") +
+      "</div>";
     bar.hidden = false;
-    bar.innerHTML = "<span>✅ Pagamento confirmado</span>" +
-      "<button class='btn-primary' type='button' id='download-bar-btn'>⬇ Baixar fotos em alta (" + fotos.length + ")</button>";
-    const baixarTodas = async (btn) => {
-      btn.disabled = true;
-      for (const p of fotos) { await downloadPhoto(p); await new Promise(r => setTimeout(r, 450)); }
-      btn.disabled = false;
-    };
-    box.querySelector(".btn-download-all").addEventListener("click", (e) => baixarTodas(e.currentTarget));
-    $("#download-bar-btn").addEventListener("click", (e) => baixarTodas(e.currentTarget));
+    bar.innerHTML = "<span class='download-bar-text'><strong>✅ Pagamento confirmado</strong>" +
+      "<small id='download-bar-status'>" + fotos.length + " foto(s) em alta liberada(s)</small></span>" +
+      "<button class='btn-primary' type='button' id='download-bar-btn'>" + labelInicial + "</button>";
+    box.querySelector(".btn-download-all").addEventListener("click", () => baixarTodas(fotos));
+    $("#download-bar-btn").addEventListener("click", () => baixarTodas(fotos));
     box.querySelectorAll("[data-download]").forEach(btn => btn.addEventListener("click", () => {
       const p = fotos.find(f => f.id === btn.dataset.download);
       if (p) downloadPhoto(p);
